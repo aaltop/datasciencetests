@@ -1,7 +1,9 @@
+import polars as pl
+
 from pathlib import Path
 from collections.abc import Iterable
 from itertools import zip_longest
-from typing import Self
+from typing import Self, Literal, TypedDict, Callable
 
 class FileSystem:
 
@@ -134,3 +136,49 @@ def flat_to_nested(file_name_parts: list[Iterable[str]]):
             curr_dir = new_curr if new_curr is not None else curr_dir
 
     return root_dirs
+
+class _FileInfo(TypedDict):
+    id: int
+    parent_id: int
+    type: Literal["file", "directory"]
+    path: str
+
+_file_type = pl.Enum(["file", "directory"])
+_file_info_schema = dict(id=pl.UInt32, parent_id=pl.UInt32, type=_file_type, path=pl.String)
+
+def _get_hierarchy(root: Path, get_id: Callable[[], int], parent_id=None):
+
+    hierarchy: list[_FileInfo] = []
+    curr_id = get_id()
+    hierarchy.append(_FileInfo(id=curr_id, parent_id=parent_id, type="directory", path=str(root.absolute())))
+    dirs, files = dir_and_file(root.iterdir())
+    for file in files:
+        hierarchy.append(_FileInfo(id=get_id(), parent_id=curr_id, type="file", path=str(file.absolute())))
+
+    for direc in dirs:
+        hierarchy.extend(_get_hierarchy(direc, get_id, curr_id))
+
+    return hierarchy
+
+def get_hierarchy(root: Path):
+    '''
+    Create flat hierarchy of directory contents.
+
+    Returns:
+        A Dataframe with columns
+        * id: int
+        * parent_id: int
+        * type: "file" | "directory"
+        * path: str
+    '''
+
+    def id_creator():
+        i = -1
+        def get_id():
+            nonlocal i
+            i += 1
+            return i
+        return get_id
+
+    hierarchy = _get_hierarchy(root, id_creator())
+    return pl.DataFrame(hierarchy, schema=_file_info_schema)
