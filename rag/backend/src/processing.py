@@ -94,15 +94,19 @@ class Encoding(TextLocation):
 
 
 
-def encode(files: list[Path], name: str, model: SentenceTransformer):
+def encode(files: pl.DataFrame, name: str, model: SentenceTransformer):
     '''
     Encode the contents of the text files in `files`, creating
     a set of parquet tables and a combined version of these, using `name`
     for names, in the output/ directory.
+
+    Args:
+        files:
+            Dataframe as gotten from `src.filesystem.get_hierarchy()`.
     '''
     model_embed_dimension = model.get_embedding_dimension()
 
-    files: list[TextFile] = [TextFile(f) for f in files]
+    text_files: list[TextFile] = [TextFile(Path(f)) for f in files.filter(pl.col("type") == "file")["path"]]
     # model does have get_max_seq_length, but didn't really seem
     # like that was the actual length it truncates at. The output
     # still seemed to change beyond that, though I suppose I don't
@@ -116,11 +120,11 @@ def encode(files: list[Path], name: str, model: SentenceTransformer):
     start_idx = 0
     current_chunks = 0
     max_chunks = 10_000
-    to_write = len(files)
+    to_write = len(text_files)
     print()
     output_dir = fs.encodings_output / name
     output_dir.mkdir(exist_ok=True)
-    for i, file in enumerate(files):
+    for i, file in enumerate(text_files):
         printer.clear()
         printer.print(f"{str(file.path)}")
         printer.print(f"{i+1}/{to_write}, {round(time.time() - start_time, 2)} seconds elapsed")
@@ -145,7 +149,12 @@ def encode(files: list[Path], name: str, model: SentenceTransformer):
         if current_chunks > max_chunks or i+1 == to_write:
             df = pl.DataFrame(encodings)
             encodings = []
-            df.write_parquet(output_dir / f"{start_idx}_{i}.parquet")
+            (
+                files
+                .join(df, left_on="path", right_on="file")
+                .select(["id", "start_row", "end_row", "text", "encoding"])
+                .write_parquet(output_dir / f"{start_idx}_{i}.parquet")
+            )
             df = None
             start_idx = i+1
             current_chunks = 0
@@ -157,7 +166,7 @@ def encode(files: list[Path], name: str, model: SentenceTransformer):
     df = pl.DataFrame(
         df,
         schema=dict(
-            file=str,
+            id=int,
             start_row=int,
             end_row=int,
             text=str,

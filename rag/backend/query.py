@@ -18,8 +18,11 @@ class SemanticSearch(Search):
         self.cross_encoder = cross_encoder()
         # TODO: Move ID and embedding to separate table, keep only that actively
         # loaded, while looking up the IDs from another table for actual content? 
+        self.files_df = pl.read_parquet(fs.encodings_output / "python_docs_text_hierarchy.parquet")
         self.df = (
             pl.read_parquet(fs.encodings_output / "python_docs_text.parquet")
+            .join(self.files_df.select(["id", pl.col("path").alias("file")]), on="id")
+            .select(pl.all().exclude(["id"]))
         )
         self.encodings = self.df[:, "encoding"].to_torch()
 
@@ -32,6 +35,7 @@ class SemanticSearch(Search):
 
         cross_encodings = self.cross_encoder.predict([(query, passage) for passage in top_df["text"]])
 
+        # TODO: precalculate
         top_df = top_df[cross_encodings.argsort(descending=True)[:20], :].with_columns(
             # make filenames relative to the docs directory so they're not so
             # long
