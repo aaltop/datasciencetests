@@ -1,22 +1,42 @@
-from collections import defaultdict
 import tkinter as tk
 import tkinter.ttk as ttk
 from tkinter.scrolledtext import ScrolledText
 import abc
+from typing import Literal
+
+import polars as pl
 
 from src.processing import TextLocation
 from src.interval import groupby_union, ScoredGroupInterval
+from src.filesystem import get_nesting
 
 class Search(abc.ABC):
 
     def __init__(self):
 
-        self.text_locations: list[TextLocation] = []
+        self._text_locations: list[TextLocation] = []
+        self._included_files = pl.DataFrame(
+            self.get_query_files(),
+            schema=dict(id=pl.UInt32, parent_id=pl.UInt32, path=pl.String, type=pl.Enum(["file", "directory"])),
+            orient="row"
+        ).with_columns(included=pl.lit(True))
+        '''
+        id: int
+        parent_id: int
+        path: str
+        type: "file" | "directory"
+        included: bool
+        '''
+        self._files_nesting = get_nesting(self._included_files)
+        self._directory_ids: set[int] = set(self._files_nesting["directory_id"])
 
     @abc.abstractmethod
-    def submit_search(self, query: str) -> list[TextLocation]:
+    def submit_search(self, query: str, included_files: list[int]) -> list[TextLocation]:
         """
-        Query a set of files for certain content.
+        Query a set of files for certain content. The set of files
+        to query are dependent on `included_files`, which should contain
+        the IDs of files to include in the querying. IDs should be
+        those returned by `get_query_files()`.
         """
 
     @abc.abstractmethod
@@ -24,6 +44,71 @@ class Search(abc.ABC):
         """
         Get the file contents of the passed file name.
         """
+
+    def _is_valid_id(self, id: int):
+        return id in self._included_files["id"]
+
+    def _get_child_ids(self, id: int):
+
+        ids = set([id])
+        if id in self._directory_ids:
+            ids |= set(self._files_nesting.filter(pl.col("directory_id") == id)["id"])
+
+        return ids
+
+    def _id_rows(self, id: int):
+        '''
+        Get series indicating the rows in `self._included_files` that match `id` and its
+        children.
+        '''
+        return self._included_files["id"].is_in(self._get_child_ids(id))
+
+    def _change_query_state(self, id: int, *, how: Literal["remove", "add"]):
+        '''
+        Change the query state (inclusion in querying) of `id` and its
+        children.
+        '''
+        if not self._is_valid_id(id):
+            return
+
+        id_rows = self._id_rows(id)
+        included = self._included_files["included"]
+        match how:
+            case "remove": included = included & id_rows.not_()
+            case "add": included = included | id_rows
+            case _: return  # pyright: ignore[reportUnreachable]
+
+        self._included_files = self._included_files.with_columns(included=included)
+
+
+    def remove_from_queries(self, id: int):
+        self._change_query_state(id, how="remove")
+
+    def add_to_queries(self, id: int):
+        self._change_query_state(id, how="add")
+
+    def toggle_from_queries(self, id: int):
+        '''
+        Toggle the inclusion of an item in queries.
+        '''
+        if self._included_files.join(pl.DataFrame(dict(id=id)), on = "id")["included"][0]:
+            self.remove_from_queries(id)
+        else:
+            self.add_to_queries(id)
+
+    @abc.abstractmethod
+    def get_query_files(self) -> list[tuple[int, int, str, str]]:
+        '''
+        Get a list of tuples, each containing the following in order:
+        id: int
+            The id of a particular file.
+        parent_id: int
+            The id of the parent directory of the file.
+        path: str
+            The name of the file.
+        type: str
+            One of "file", "directory".
+        '''
 
     def run(self):
         root = tk.Tk()
@@ -38,7 +123,7 @@ class Search(abc.ABC):
         left_frm.grid(column=0, row=0, sticky="news")
         left_frm.grid_rowconfigure(0, weight=1)
         left_frm.grid_columnconfigure(0, weight=1)
-        files_list = tk.Listbox(left_frm)
+        files_list = tk.Listbox(left_frm, selectmode="single")
         files_list.grid(column=0, row=0, sticky="news", padx=10, pady=10)
 
         frm = ttk.Frame(root)
@@ -49,6 +134,8 @@ class Search(abc.ABC):
 
         right_frm = ttk.Frame(root)
         right_frm.grid(column=2, row=0, sticky="news")
+        right_frm.grid_rowconfigure(0, weight=1)
+        right_frm.grid_columnconfigure(0, weight=1)
 
         # Create search bar
         # -------------------------------------------
@@ -83,6 +170,50 @@ class Search(abc.ABC):
         # Create text block
         # ===========================================
 
+        # Create file selection
+        # -------------------------------------------
+        
+        directory_tree = tk.Listbox(right_frm, selectmode="single")
+        directory_tree.grid(column=0, row=0, sticky="news", padx=(10, 0), pady=10)
+        tree_to_query_id = {tree_id: query_id for tree_id, query_id in enumerate(self._included_files["id"])}
+        directory_tree_scroll = ttk.Scrollbar(right_frm, command=directory_tree.yview)
+        directory_tree_scroll.grid(column=1, row=0, sticky="ns", padx=(0, 10), pady=10)
+        directory_tree.configure(yscrollcommand=directory_tree_scroll.set)
+
+        def update_directory_tree():
+            scroll_value = directory_tree.yview()
+            # set values again, scrolling back to previous position (assuming
+            # that the number of values is still the same)
+            directory_tree.delete("0", last="end")
+            directory_tree.insert("end", *self._included_files["path"])
+            directory_tree.yview_moveto(scroll_value[0])
+            directory_tree_scroll.set(scroll_value[0], scroll_value[1])
+
+            # change the lightness of text to indicate inclusion/exclusion
+            for i, included in enumerate(self._included_files["included"]):
+                foreground_color = "#000"
+                if not included:
+                    foreground_color = "#999"
+                directory_tree.itemconfigure(i, dict(foreground=foreground_color))
+
+        update_directory_tree()
+        def toggle_file(*args):
+
+            idx = directory_tree.curselection()
+            if len(idx) != 1:
+                return
+            self.toggle_from_queries(tree_to_query_id[idx[0]])
+            update_directory_tree()
+            directory_tree.selection_clear(0, last="end")
+            
+            
+
+        directory_tree.bind("<<ListboxSelect>>", toggle_file)
+
+        
+        # Create file selection
+        # ===========================================
+
         def insert_text(text: str):
 
             _text.configure(state="normal")
@@ -104,7 +235,7 @@ class Search(abc.ABC):
 
         def submit_search(*args):
             search_query = search_content.get()
-            response = self.submit_search(search_query)
+            response = self.submit_search(search_query, self._included_files.filter(pl.col("included"))["id"].to_list())
             groups = groupby_union(
                 [
                     ScoredGroupInterval[int, str](score=-i, group=x["file"], interval=(x["start_row"], x["end_row"]))
@@ -114,7 +245,7 @@ class Search(abc.ABC):
             groups.sort(key = lambda x: x.score, reverse=True)
             text_locations = [TextLocation(file=x.group, start_row=x.interval[0], end_row=x.interval[1]) for x in groups]
             files_list.delete(0, "end")
-            self.text_locations = text_locations
+            self._text_locations = text_locations
             files_list.insert("end", *(content["file"] for content in text_locations))
             if len(text_locations) > 0:
                 insert_highlight_text(text_locations[0])
@@ -129,8 +260,8 @@ class Search(abc.ABC):
             if len(selections) < 1:
                 return
             selected_idx: int = selections[0]
-            if selected_idx < len(self.text_locations):
-                insert_highlight_text(self.text_locations[selected_idx])
+            if selected_idx < len(self._text_locations):
+                insert_highlight_text(self._text_locations[selected_idx])
 
         files_list.bind("<<ListboxSelect>>", select_file)
 

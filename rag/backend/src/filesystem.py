@@ -182,3 +182,64 @@ def get_hierarchy(root: Path):
 
     hierarchy = _get_hierarchy(root, id_creator())
     return pl.DataFrame(hierarchy, schema=_file_info_schema)
+
+
+
+def _get_nested_hierarchy(df: pl.DataFrame, directory_id: int):
+
+    hierarchy = dict(directories=[], files=[])
+    current_depth_files = df.filter(pl.col("parent_id") == directory_id)
+    for file in current_depth_files.filter(pl.col("type") == "file").iter_rows(named=True):
+        hierarchy["files"].append((file["id"], file["path"]))
+
+    for direc in current_depth_files.filter(pl.col("type") == "directory").iter_rows(named=True):
+        hierarchy["directories"].append(_get_nested_hierarchy(df, direc["id"]))
+
+    root = df.filter(pl.col("id") == directory_id).row(0, named=True)
+    return ((root["id"], root["path"], hierarchy))
+
+def get_nested_hierarchy(df: pl.DataFrame):
+    '''
+    From a dataframe returned by `get_hierarchy()`, create a nested
+    hierarchy of files and directories.
+    '''
+    return _get_nested_hierarchy(df, directory_id=0)
+
+
+def _get_nesting(df: pl.DataFrame, id: int) -> pl.DataFrame:
+    
+    root_id = df.filter(pl.col("id") == id)["id"][0]
+    children = df.filter(pl.col("parent_id") == root_id)
+
+    schema = dict(directory_id=pl.UInt32, id=pl.UInt32, type=_file_type)
+    nesting_df = pl.DataFrame(
+        dict(directory_id=root_id, id=children["id"], type=children["type"]),
+        schema=schema
+    )
+    nestings = [_get_nesting(df, i) for i in children.filter(pl.col("type") == "directory")["id"]]
+    if len(nestings) > 0:
+        nestings = pl.concat(nestings)
+        nesting_df = pl.concat(
+            [
+                nesting_df,
+                # concatenate also under the current parent id
+                pl.DataFrame(dict(directory_id=root_id, id=nestings["id"], type=nestings["type"]), schema=schema),
+                # do this here so all root_id are in order (as they're
+                # all added above)
+                nestings,
+            ]
+        )
+    return nesting_df
+
+
+
+def get_nesting(df: pl.DataFrame):
+    '''
+    For a dataframe as returned by `get_hierarchy()`, returns a dataframe
+    of IDs with each parent ID (`directory_id`) matched with all of its (nested) child IDs (`id`)
+    and types (`type`).
+    '''
+
+    root_id = df.filter(pl.col("parent_id").is_null())["id"][0]
+    return _get_nesting(df, root_id)
+
