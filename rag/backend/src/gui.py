@@ -9,8 +9,9 @@ import polars as pl
 from src.processing import TextLocation
 from src.interval import groupby_union, ScoredGroupInterval
 from src.filesystem import get_nesting
+from src.search import AbstractSearch
 
-class Search(abc.ABC):
+class Search(AbstractSearch):
 
     def __init__(self):
 
@@ -29,21 +30,6 @@ class Search(abc.ABC):
         '''
         self._files_nesting = get_nesting(self._included_files)
         self._directory_ids: set[int] = set(self._files_nesting["directory_id"])
-
-    @abc.abstractmethod
-    def submit_search(self, query: str, included_files: list[int]) -> list[TextLocation]:
-        """
-        Query a set of files for certain content. The set of files
-        to query are dependent on `included_files`, which should contain
-        the IDs of files to include in the querying. IDs should be
-        those returned by `get_query_files()`.
-        """
-
-    @abc.abstractmethod
-    def get_file(self, file_name: str) -> str:
-        """
-        Get the file contents of the passed file name.
-        """
 
     def _is_valid_id(self, id: int):
         return id in self._included_files["id"]
@@ -95,20 +81,6 @@ class Search(abc.ABC):
             self.remove_from_queries(id)
         else:
             self.add_to_queries(id)
-
-    @abc.abstractmethod
-    def get_query_files(self) -> list[tuple[int, int, str, str]]:
-        '''
-        Get a list of tuples, each containing the following in order:
-        id: int
-            The id of a particular file.
-        parent_id: int
-            The id of the parent directory of the file.
-        path: str
-            The name of the file.
-        type: str
-            One of "file", "directory".
-        '''
 
     def run(self):
         root = tk.Tk()
