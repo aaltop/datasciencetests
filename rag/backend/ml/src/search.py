@@ -1,5 +1,6 @@
 from pathlib import Path
 import abc
+from typing import Literal
 
 import polars as pl
 import torch
@@ -8,6 +9,8 @@ import src.env
 from src.filesystem import fs, get_nesting
 from src.models import sentence_transformer, cross_encoder
 from src.processing import TextLocation
+
+import src.grpc.search as grpc_search
 
 class AbstractSearch:
 
@@ -21,7 +24,7 @@ class AbstractSearch:
         """
 
     @abc.abstractmethod
-    def get_file(self, file_name: str) -> str:
+    def get_file(self, file_id: int) -> str:
         """
         Get the file contents of the passed file name.
         """
@@ -75,7 +78,7 @@ class Search(AbstractSearch):
     def _relative_to_base(self, path: Path):
         return path.relative_to(fs.text_data.absolute())
 
-    def get_query_files(self) -> list[tuple[int, int, str, str]]:
+    def get_query_files(self) -> list[tuple[int, int, str, Literal["directory", "file"]]]:
         return list(self.__included_files.iter_rows())
 
     def _get_id_rows(self, ids: list[int]):
@@ -94,16 +97,38 @@ class Search(AbstractSearch):
 
         # TODO: precalculate
         top_df = top_df[cross_encodings.argsort(descending=True)[:20], :].with_columns(
-            # make filenames relative to the docs directory so they're not so
-            # long
-            pl.col("file").map_elements(lambda x: str(self._relative_to_base(Path(x))), return_dtype=str),
+            pl.col("id"),
             # add one to row, as tkinter Text does it like that (in the df,
             # they're zero-indexed)
-            pl.col("start_row").add(1),
-            pl.col("end_row").add(1)
+            pl.col("start_row"),
+            pl.col("end_row")
         )
         return list(map(TextLocation, top_df.to_dicts()))
 
-    def get_file(self, file_name: str) -> str:
-        absolute_path = fs.text_data / file_name
+    def _get_path_for_id(self, file_id: int):
+        return Path(self.files_df.filter(pl.col("id") == file_id)["path"][0])
+
+    def get_file(self, file_id: int) -> str:
+        absolute_path = self._get_path_for_id(file_id)
         return absolute_path.read_text()
+
+
+class GRPCSearch(grpc_search.SearchServiceServicer):
+
+    def __init__(self):
+
+        super().__init__()
+        self.search = Search()
+
+    def GetFile(self, request, context):
+        return grpc_search.FileContent(content=self.search.get_file(request.id))
+
+    def GetQueryFiles(self, request, context):
+        for file in self.search.get_query_files():
+            _id, parent_id, path, _type = file
+            _type = grpc_search.FileType.FileType_DIRECTORY if _type == "directory" else grpc_search.FileType.FileType_FILE
+            yield grpc_search.FSObject(id=_id, parent_id=parent_id, path=path, type=_type)
+
+    def Search(self, request, context):
+        for text in self.search.submit_search(request.query, request.ids):
+            yield grpc_search.TextLocation(id=text["id"], start_row=text["start_row"], end_row=text["end_row"])

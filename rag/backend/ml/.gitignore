@@ -10,6 +10,8 @@ __pycache__
 
 !src
 
+!scripts
+
 # DIRECTORIES
 # ============
 
@@ -23,6 +25,8 @@ __pycache__
 
 !create_embeddings.py
 !query.py
+
+!grpc_server.py
 
 # FILES
 # ============

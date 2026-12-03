@@ -1,7 +1,6 @@
 import tkinter as tk
 import tkinter.ttk as ttk
 from tkinter.scrolledtext import ScrolledText
-import abc
 from typing import Literal
 
 import polars as pl
@@ -193,15 +192,15 @@ class Search(AbstractSearch):
             _text.configure(state="disabled")
 
 
-        def insert_file(filename: str):
-            insert_text(self.get_file(filename))
+        def insert_file(file_id: int):
+            insert_text(self.get_file(file_id))
 
         def insert_highlight_text(info: TextLocation):
-            insert_file(info["file"])
+            insert_file(info["id"])
             tagname = "highlight"
             _text.tag_delete(tagname)
-            start_index = f"{info['start_row']}.0"
-            _text.tag_add(tagname, start_index, f"{info["end_row"]}.end")
+            start_index = f"{info['start_row']+1}.0"
+            _text.tag_add(tagname, start_index, f"{info["end_row"]+1}.end")
             _text.tag_configure(tagname, background="yellow")
             _text.see(start_index)
 
@@ -210,15 +209,17 @@ class Search(AbstractSearch):
             response = self.submit_search(search_query, self._included_files.filter(pl.col("included"))["id"].to_list())
             groups = groupby_union(
                 [
-                    ScoredGroupInterval[int, str](score=-i, group=x["file"], interval=(x["start_row"], x["end_row"]))
+                    ScoredGroupInterval[int, int](score=-i, group=x["id"], interval=(x["start_row"], x["end_row"]))
                     for i,x in enumerate(response)
                 ]
             )
             groups.sort(key = lambda x: x.score, reverse=True)
-            text_locations = [TextLocation(file=x.group, start_row=x.interval[0], end_row=x.interval[1]) for x in groups]
+            text_locations = [TextLocation(id=x.group, start_row=x.interval[0], end_row=x.interval[1]) for x in groups]
             files_list.delete(0, "end")
             self._text_locations = text_locations
-            files_list.insert("end", *(content["file"] for content in text_locations))
+
+            file_paths = pl.DataFrame(dict(id=[x["id"] for x in self._text_locations])).join(self._included_files, on="id")["path"]
+            files_list.insert("end", *file_paths)
             if len(text_locations) > 0:
                 insert_highlight_text(text_locations[0])
                 files_list.activate(0)

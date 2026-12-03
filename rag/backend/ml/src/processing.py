@@ -84,11 +84,14 @@ class TextChunker:
 
 
 class TextLocation(TypedDict):
-    file: str
+    id: int
     start_row: int
     end_row: int
 
-class Encoding(TextLocation):
+class Encoding(TypedDict):
+    file: str
+    start_row: int
+    end_row: int
     text: str
     encoding: list[float]
 
