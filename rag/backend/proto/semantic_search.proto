@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package ml;
+
+import "file_type.proto";
+
+// Service for querying files based on their semantic content.
+service SearchService {
+  // Get the contents of a file based on the file's ID.
+  rpc GetFile(ID) returns (FileContent);
+  // Query the service.
+  rpc Search(SearchRequest) returns (stream TextLocation);
+  // Get details about the queryable file hierarchy.
+  rpc GetQueryFiles(GetQueryFilesRequest) returns (stream FSObject);
+}
+
+message GetQueryFilesRequest {}
+
+message ID {
+    int32 id = 1;
+}
+
+message FileContent {
+    string content = 1;
+}
+
+// A Location in a text file.
+message TextLocation {
+    // The ID of the text file.
+    int32 id = 1;
+    // The start row of the file.
+    int32 start_row = 2;
+    // The end row of the file.
+    int32 end_row = 3;
+}
+
+// A request for semantically querying files.
+message SearchRequest {
+    // The semantic query used.
+    string query = 1;
+    // The IDs of the files to query from.
+    repeated int32 ids = 2;
+}
+
+// A Representation of a filesystem object in a filesystem hierarchy.
+message FSObject {
+    // The ID of the object.
+    int32 id = 1;
+    // The ID of the parent of the object.
+    int32 parent_id = 2;
+    // The path of the object.
+    string path = 3;
+    ml.FileType type = 4;
+}

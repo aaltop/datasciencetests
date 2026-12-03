@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+package ml;
+
+enum FileType {
+    FileType_FILE = 0;
+    FileType_DIRECTORY = 1;
+}
